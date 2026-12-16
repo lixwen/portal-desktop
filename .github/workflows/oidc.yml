@@ -1,4 +1,4 @@
-name: Verify DEV desktop OIDC upload and registration
+name: Verify DEV desktop release notes, OIDC upload and registration
 on:
   push:
     branches: [test/desktop-oidc-dev-20261216]
@@ -12,6 +12,29 @@ jobs:
     environment: dev
     timeout-minutes: 30
     steps:
+      - name: Read release notes from the exact build commit
+        shell: python
+        run: |
+          import hashlib, json, pathlib, re, unicodedata, urllib.request
+          commit = "d43efdac57ce6b4d66cb8136316b58af3ea5fff6"
+          url = f"https://raw.githubusercontent.com/d5z/portal-desktop/{commit}/desktop/RELEASE_NOTES.md"
+          with urllib.request.urlopen(url, timeout=30) as response:
+              raw = response.read(500001)
+          digest = hashlib.sha256(raw).hexdigest()
+          if digest != "c10fef0f611fb3fee1f46021ab619ada7c1a218d0717bb3ddc21f58632315487" or len(raw) > 500000:
+              raise ValueError("Unexpected release notes digest or size")
+          body = raw.decode("utf-8")
+          heading = re.search(r"^# +(.+)$", body, re.M)
+          bullet = re.search(r"^[-*+] +(.+)$", body, re.M)
+          title = heading.group(1).strip() if heading else ""
+          summary = bullet.group(1).strip() if bullet else ""
+          if not title or not summary or len(title) > 255 or len(summary) > 1000:
+              raise ValueError("Release notes require a title and a first update")
+          if any(unicodedata.category(c) == "Cc" for c in title + summary):
+              raise ValueError("Unexpected control character")
+          changelog = dict(title=title, summary=summary, body_markdown=body)
+          pathlib.Path("changelog.json").write_text(json.dumps(changelog, ensure_ascii=False), encoding="utf-8")
+          print("Validated release notes", len(raw), digest)
       - name: Install OSS SDK
         run: python -m pip install --quiet oss2==2.19.1
       - name: Exchange GitHub identity for STS and upload verified assets
@@ -48,14 +71,14 @@ jobs:
                               credentials["SecurityToken"], auth_version="v4")
           bucket = oss2.Bucket(auth, "https://oss-ap-northeast-1.aliyuncs.com",
                                env["BUCKET"], region="ap-northeast-1")
-          expected = {'portal-desktop-0.1.20-macos-arm64.dmg': 'c5fd4f1085c47c5cdab6043dd40afd8645d903ce64d96c9524c40fdd88bbe388', 'portal-desktop-0.1.20-macos-arm64.zip': '15792fa89f514ac69b7885b95f8824600bb3c455d3a5c3b91a579e156276eb91', 'portal-desktop-0.1.20-macos-x64.dmg': '3b2e8f697476345d87c0deaa5e88dc0a135172c059ccd997ce0bc38279c25c5d', 'portal-desktop-0.1.20-macos-x64.zip': 'fe3a536d638140b9d23df9051e2ccb91f3b2e9760f280d4adb3821befa993780', 'portal-desktop-0.1.20-windows-x64-Setup.exe': 'f877c4abdfa0afc8d7285bdb3d9508e40234ff932689c456aadf9b97a5115406', 'portal-desktop-0.1.20-windows-x64.zip': 'f5feae5265b19c72b83b1451b8a358ea1e9f4763d470efe569d31fbdafbdad97', 'runtime-bundle-macos-arm64.json': 'feb5974542c5fb48a5947c3393033b620509fc4cc7d2324688e08f93c0441b85', 'runtime-bundle-macos-x64.json': '969da19beee0d1b76dac0973bb57c69ba51b00ac26b6b624bd7c1c494a4bfa84', 'runtime-bundle-windows-x64.json': '0e443f2efefaabd7d342faa5f32d8cf2cac9b6c7941e10a6981e35db775952fd', 'SHA256SUMS.txt': '7b3db1756720c95c14868e5b70425017eeb218332d294028fcf4b6014cc37a61'}
+          expected = {'portal-desktop-0.1.19-macos-arm64.dmg': 'd76be3aa45ef9d4a5c031e66d8199db02c139b5a13f7c1e9161bc9c4459064db', 'portal-desktop-0.1.19-macos-arm64.zip': 'eb66cec34e86129cb96cde948bb3ba37978a632cd2a44a28ec48ddf8c3dc70c6', 'portal-desktop-0.1.19-macos-x64.dmg': '5b5d9419965ba77125be68af6d5b9b470e40b67095cd68675b5d12f72c4ef54c', 'portal-desktop-0.1.19-macos-x64.zip': '6e7b473214d43699e7984bca95f193c0bad3e8fb9547e3271ea85283fbe83a8a', 'portal-desktop-0.1.19-windows-x64-Setup.exe': 'e4fd8d6edb90acec74f13f8a052d11d39243fb9676f34851c7ad8090fe6068e2', 'portal-desktop-0.1.19-windows-x64.zip': '0bf39b556bd4d988b503ad1a32c2260b19a94fb0aaf35bb09ee0639ede71e2a7', 'runtime-bundle-macos-arm64.json': 'da16f55b50d7d72338eb767416eeb02c89ecfa808a034e3c7a01d4a66a07ef93', 'runtime-bundle-macos-x64.json': '1e9703fff90de12898a2fc00a2654059c7e4479e8f1ff3f78438fef9c5bb2e24', 'runtime-bundle-windows-x64.json': 'e52ace8ade610e73382eb1158b9b2f946d701b84cd2a82524b513caf640e4031', 'SHA256SUMS.txt': 'e1199ba66097ce16dfdcda53c60d5bb3f968691b28e19c43ee73975dab18ce94'}
           def stage(name):
-              url = "https://github.com/d5z/portal-desktop/releases/download/v0.1.20/" + name
+              url = "https://github.com/d5z/portal-desktop/releases/download/v0.1.19/" + name
               subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", name, url], check=True)
               with open(name, "rb") as f:
                   assert hashlib.file_digest(f, "sha256").hexdigest() == expected[name]
               try:
-                  result = bucket.put_object_from_file("dev/desktop/stable/v0.1.20/" + name, name,
+                  result = bucket.put_object_from_file("dev/desktop/stable/v0.1.19/" + name, name,
                               headers={"x-oss-forbid-overwrite": "true", "Content-Type":"application/octet-stream"})
                   print(name, result.status, flush=True)
               except oss2.exceptions.OssError as e:
@@ -86,20 +109,24 @@ jobs:
                   kind, platform, arch = "checksums", None, None
               assets.append(dict(name=name, sha256=digest, platform=platform, arch=arch,
                                  kind=kind, bucket=os.environ["BUCKET"], size=os.stat(name).st_size,
-                                 object_key="dev/desktop/stable/v0.1.20/" + name))
-          payload = dict(version="0.1.20", channel="stable", repository="d5z/portal-desktop",
-                         build_run_id="49058988267", commit_sha="a686f434b054455db9ee5890cf3df1a48ec3e63b",
-                         assets=assets)
-          url = base + "/api/v1/desktop/releases/v0.1.20"
+                                 object_key="dev/desktop/stable/v0.1.19/" + name))
+          notes = json.loads(pathlib.Path("changelog.json").read_text(encoding="utf-8"))
+          payload = dict(version="0.1.19", channel="stable", repository="d5z/portal-desktop",
+                         build_run_id="48793803028", commit_sha="d43efdac57ce6b4d66cb8136316b58af3ea5fff6",
+                         assets=assets, changelog=notes)
+          body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+          if len(body) > 524288:
+              raise ValueError("Release payload exceeds 512 KiB")
+          url = base + "/api/v1/desktop/releases/v0.1.19"
           headers = {"Authorization": "Bearer " + os.environ["RELEASE_CI_TOKEN"], "Content-Type": "application/json"}
           for status in [201, 200]:
-              req = urllib.request.Request(url, json.dumps(payload).encode(), headers, method="PUT")
+              req = urllib.request.Request(url, body, headers, method="PUT")
               try:
                   with urllib.request.urlopen(req, timeout=600) as res:
                       data = json.load(res)
                       print(res.status, data, flush=True)
                       assert res.status == status and data["asset_count"] == 10
-                      assert data["tag"] == "v0.1.20" and data["status"] == "draft"
+                      assert data["tag"] == "v0.1.19" and data["status"] == "draft"
                       assert data["changelog_visibility"] == "internal"
               except urllib.error.HTTPError as err:
                   print(err.code, err.read(300), flush=True)

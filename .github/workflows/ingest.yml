@@ -1,0 +1,78 @@
+name: Verify DEV desktop registration
+on:
+  push:
+    branches: [test/desktop-ingest-dev-20261216]
+permissions: {}
+jobs:
+  register:
+    if: github.repository == 'lixwen/portal-desktop' && github.actor == 'lixwen'
+    runs-on: ubuntu-latest
+    environment: desktop-ingest-dev-20261216
+    timeout-minutes: 30
+    steps:
+      - name: Verify release assets and stage with object-scoped URLs
+        shell: python
+        env:
+          UPLOAD_TARGETS: ${{ secrets.UPLOAD_TARGETS }}
+        run: |
+          import concurrent.futures, hashlib, json, os, pathlib, subprocess
+          urls = json.loads(os.environ.pop("UPLOAD_TARGETS"))
+          expected = {'portal-desktop-0.1.21-macos-arm64.dmg': 'ca77f6af6d4130007dddafe3785be6839c799b6fe8600e78e42ff09f76056928', 'portal-desktop-0.1.21-macos-arm64.zip': 'b8dfa2d0b2b839737a0d1dd3c3869a3561380138db387b509da5caf658e5e499', 'portal-desktop-0.1.21-macos-x64.dmg': 'c3026f75210f7efc4a593b9af0989d7dc84183f5b5f56071d9e3917edbda737b', 'portal-desktop-0.1.21-macos-x64.zip': '262d7b48b9809fc5fdbc3b29be4befcc5a4657d499ca3122c2292f007f937404', 'portal-desktop-0.1.21-windows-x64-Setup.exe': '93526db5507ae30479971d22a31759170996e09b04cfb17d531166306c385fdd', 'portal-desktop-0.1.21-windows-x64.zip': '7e80c149d6ebea15212f8e3e58bb2e4ca50372bee7c6abed151f4f520a620f8f', 'runtime-bundle-macos-arm64.json': 'f23ff6e279025ea0ff8db9fa81200653b2e3b80f326323b3c0236cb5cfc0d722', 'runtime-bundle-macos-x64.json': '607cfe6e0b95a13d3abdfffd531538867f331ace8fe64abf5dd1904363977843', 'runtime-bundle-windows-x64.json': 'b3cb1757c4cc9b2a929e5119cf1670b3b2517041ebc05a505b45c4d21ec4fe89', 'SHA256SUMS.txt': '685af3b27f73cc46eae08d7b4d8c2e711bf5ec73617e3b07e56eda0450126c48'}
+          assert len(urls) == 10 and set(urls) == set(expected)
+          def stage(name):
+              url = "https://github.com/d5z/portal-desktop/releases/download/v0.1.21/" + name
+              subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", name, url], check=True)
+              with open(name, "rb") as f:
+                  assert hashlib.file_digest(f, "sha256").hexdigest() == expected[name]
+              result = subprocess.run([
+                  "curl", "-s", "-o", "result-" + name, "-w", "%{http_code}",
+                  "--max-time", "600", "-T", name, "-H", "Content-Type: application/octet-stream",
+                  "-H", "x-oss-forbid-overwrite: true", urls[name]
+              ], capture_output=True, text=True)
+              print(name, result.stdout, flush=True)
+              if result.stdout not in ("200", "409"):
+                  import re
+                  print(re.findall(r"<Code>([A-Za-z0-9]+)</Code>", pathlib.Path("result-" + name).read_text()))
+                  raise RuntimeError("staging failed")
+          with concurrent.futures.ThreadPoolExecutor(3) as pool:
+              list(pool.map(stage, sorted(expected)))
+          pathlib.Path("digests.json").write_text(json.dumps(expected))
+      - name: Register and verify idempotent replay
+        shell: python
+        env:
+          API_URL: ${{ vars.RELEASE_API_URL }}
+          RELEASE_CI_TOKEN: ${{ secrets.RELEASE_CI_TOKEN }}
+          BUCKET: ${{ secrets.RELEASE_BUCKET }}
+        run: |
+          import json, os, pathlib, urllib.request, urllib.error
+          base = os.environ["API_URL"]
+          assert base == "https://dev.beings.town"
+          assets = []
+          for name, digest in json.loads(pathlib.Path("digests.json").read_text()).items():
+              kind = "archive" if name.endswith(".zip") else "installer"
+              platform = "darwin" if "macos" in name else "win32"
+              arch = "arm64" if "arm64" in name else "x64"
+              if name.endswith(".json"):
+                  kind = "runtime-manifest"
+              if name == "SHA256SUMS.txt":
+                  kind, platform, arch = "checksums", None, None
+              assets.append(dict(name=name, sha256=digest, platform=platform, arch=arch,
+                                 kind=kind, bucket=os.environ["BUCKET"], size=os.stat(name).st_size,
+                                 object_key="dev/desktop/stable/v0.1.21/" + name))
+          payload = dict(version="0.1.21", channel="stable", repository="d5z/portal-desktop",
+                         build_run_id="49736156299", commit_sha="72291e7c7ab6a512fd0ecd38a323b56a9dfb29ca",
+                         assets=assets)
+          url = base + "/api/v1/desktop/releases/v0.1.21"
+          headers = {"Authorization": "Bearer " + os.environ["RELEASE_CI_TOKEN"], "Content-Type": "application/json"}
+          for status in [201, 200]:
+              req = urllib.request.Request(url, json.dumps(payload).encode(), headers, method="PUT")
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as res:
+                      data = json.load(res)
+                      print(res.status, data, flush=True)
+                      assert res.status == status and data["asset_count"] == 10
+                      assert data["tag"] == "v0.1.21" and data["status"] == "draft"
+                      assert data["changelog_visibility"] == "internal"
+              except urllib.error.HTTPError as err:
+                  print(err.code, err.read(300), flush=True)
+                  raise
